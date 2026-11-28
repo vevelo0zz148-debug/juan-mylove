@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Matrix Countdown &amp; Heart Animation</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #040407;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: "Courier New", Courier, monospace;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      cursor: pointer;
+    }
+
+    canvas#stage {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    .hint {
+      position: fixed;
+      bottom: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: clamp(10px, 1.4vw, 12px);
+      letter-spacing: 0.14em;
+      color: rgba(255, 220, 235, 0.45);
+      pointer-events: none;
+      white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+  <div class="hint">klik atau sentuh layar untuk ulangi / tambah kilau</div>
+
+  <script>
+    const canvas = document.getElementById("stage");
+    const ctx = canvas.getContext("2d");
+
+    let width = 0;
+    let height = 0;
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    function resize() {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      initMatrixRain();
+    }
+
+    // Karakter hujan matrix + simbol hati kecil
+    const matrixChars = "01ABCDEFGHIJKLMNOPQRSTUVWXYZ♥♡✦*+.:#@";
+    let columns = [];
+
+    function initMatrixRain() {
+      const colGap = Math.max(14, Math.floor(width / 52));
+      const count = Math.ceil(width / colGap);
+      columns = Array.from({ length: count }, (_, i) => ({
+        x: i * colGap + colGap * 0.5,
+        y: Math.random() * height,
+        speed: 1.6 + Math.random() * 3.4,
+        fontSize: Math.max(11, Math.min(18, Math.floor(colGap * 0.85))),
+        pinkBias: Math.random() > 0.42
+      }));
+    }
+
+    // Kanvas bantu untuk mengubah teks ("3", "2", "1", "You", "Are", "My", "Love") menjadi mozaik karakter/titik
+    const textCanvas = document.createElement("canvas");
+    const tCtx = textCanvas.getContext("2d", { willReadFrequently: true });
+
+    function sampleTextDots(label, fontSize) {
+      tCtx.clearRect(0, 0, textCanvas.width, textCanvas.height);
+      tCtx.fillStyle = "#ffffff";
+      tCtx.font = `900 ${fontSize}px "Courier New", Courier, monospace`;
+      tCtx.textAlign = "center";
+      tCtx.textBaseline = "middle";
+      tCtx.fillText(label, textCanvas.width / 2, textCanvas.height / 2);
+
+      const step = Math.max(5, Math.floor(fontSize / 20));
+      const img = tCtx.getImageData(0, 0, textCanvas.width, textCanvas.height).data;
+      const pts = [];
+
+      for (let y = 0; y < textCanvas.height; y += step) {
+        for (let x = 0; x < textCanvas.width; x += step) {
+          const alpha = img[(y * textCanvas.width + x) * 4 + 3];
+          if (alpha > 110) {
+            pts.push({
+              x: x - textCanvas.width / 2,
+              y: y - textCanvas.height / 2,
+              glyph: alpha > 205 ? "@" : alpha > 160 ? "#" : "*"
+            });
+          }
+        }
+      }
+      return pts;
+    }
+
+    // Titik-titik partikel bentuk hati besar di sekitar tengah layar
+    function generateHeartPoints(scale) {
+      const pts = [];
+      const total = 420;
+      for (let i = 0; i < total; i++) {
+        // Konsentrasi lebih padat di tepi luar hati, dengan sedikit isian lembut di dalam
+        const t = (Math.PI * 2 * i) / total;
+        const hx = 16 * Math.pow(Math.sin(t), 3);
+        const hy = -(
+          13 * Math.cos(t) -
+          5 * Math.cos(2 * t) -
+          2 * Math.cos(3 * t) -
+          Math.cos(4 * t)
+        );
+
+        const ringMode = i % 5 !== 0;
+        const rFactor = ringMode ? 0.92 + Math.random() * 0.14 : Math.sqrt(Math.random()) * 0.85;
+
+        pts.push({
+          x: hx * scale * rFactor + (Math.random() - 0.5) * 3,
+          y: hy * scale * rFactor + (Math.random() - 0.5) * 3,
+          phase: Math.random() * Math.PI * 2,
+          glyph: ringMode ? (i % 2 === 0 ? "♥" : "@") : (i % 3 === 0 ? "✦" : "+"),
+          bright: ringMode
+        });
+      }
+      return pts;
+    }
+
+    // Timeline urutan adegan (dalam detik)
+    // 0.0 - 1.2 : Hujan matrix awal
+    // 1.2 - 2.3 : Angka 3
+    // 2.3 - 3.4 : Angka 2
+    // 3.4 - 4.5 : Angka 1
+    // 4.5 - 5.3 : Jeda hujan matrix
+    // 5.3 - 6.7 : "You"
+    // 6.7 - 8.1 : "Are"
+    // 8.1 - 9.5 : "My"
+    // 9.5 - 11.2: "Love"
+    // 11.2+       : Hati pink bercahaya + "I Love ♥ You Sayang"
+    const timeline = [
+      { start: 1.2, end: 2.3, text: "3", isNumber: true },
+      { start: 2.3, end: 3.4, text: "2", isNumber: true },
+      { start: 3.4, end: 4.5, text: "1", isNumber: true },
+      { start: 5.3, end: 6.7, text: "You", isNumber: false },
+      { start: 6.7, end: 8.1, text: "Are", isNumber: false },
+      { start: 8.1, end: 9.5, text: "My", isNumber: false },
+      { start: 9.5, end: 11.2, text: "Love", isNumber: false }
+    ];
+
+    let startTime = performance.now();
+    let cachedKey = "";
+    let cachedDots = [];
+    let heartPts = [];
+    let bursts = [];
+
+    function rebuildArtCache() {
+      textCanvas.width = Math.min(900, Math.max(320, Math.floor(width * 0.85)));
+      textCanvas.height = Math.min(420, Math.max(180, Math.floor(height * 0.45)));
+      const heartScale = Math.max(7.5, Math.min(width, height) * 0.024);
+      heartPts = generateHeartPoints(heartScale);
+      cachedKey = "";
+    }
+
+    function drawMatrixBackground(elapsed) {
+      // Lapisan tipis agar jejak hujan karakter memudar halus
+      ctx.fillStyle = "rgba(4, 4, 8, 0.24)";
+      ctx.fillRect(0, 0, width, height);
+
+      for (const col of columns) {
+        col.y += col.speed;
+        if (col.y > height + 20) {
+          col.y = -20 - Math.random() * 60;
+          col.speed = 1.6 + Math.random() * 3.4;
+        }
+
+        const ch = matrixChars[Math.floor(Math.random() * matrixChars.length)];
+        ctx.font = `700 ${col.fontSize}px "Courier New", Courier, monospace`;
+        ctx.textAlign = "center";
+
+        if (col.pinkBias) {
+          const pulse = 0.35 + 0.35 * Math.sin(elapsed * 2.5 + col.x * 0.05);
+          ctx.fillStyle = ch === "♥"
+            ? `rgba(255, 115, 175, ${Math.min(0.95, pulse + 0.35)})`
+            : `rgba(235, 130, 175, ${pulse})`;
+        } else {
+          ctx.fillStyle = "rgba(195, 200, 220, 0.28)";
+        }
+
+        ctx.fillText(ch, col.x, col.y);
+      }
+    }
+
+    function drawDotWord(label, isNumber, elapsed, localProgress) {
+      const baseSize = isNumber
+        ? Math.max(96, Math.min(220, Math.min(width, height) * 0.34))
+        : Math.max(68, Math.min(175, width * 0.22));
+
+      const key = `${label}_${Math.round(baseSize)}_${textCanvas.width}`;
+      if (key !== cachedKey) {
+        cachedDots = sampleTextDots(label, Math.round(baseSize));
+        cachedKey = key;
+      }
+
+      const cx = width * 0.5;
+      const cy = height * 0.48;
+      const fadeIn = Math.min(1, localProgress / 0.18);
+      const fadeOut = Math.min(1, (1 - localProgress) / 0.18);
+      const alpha = Math.max(0, Math.min(fadeIn, fadeOut));
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = `900 ${Math.max(10, Math.floor(baseSize * 0.11))}px "Courier New", Courier, monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.shadowColor = "rgba(255, 240, 200, 0.75)";
+      ctx.shadowBlur = 10;
+
+      for (let i = 0; i < cachedDots.length; i++) {
+        const d = cachedDots[i];
+        const jitterX = Math.sin(elapsed * 7 + i * 0.7) * 0.9;
+        const jitterY = Math.cos(elapsed * 6 + i * 1.1) * 0.9;
+        ctx.fillStyle = i % 7 === 0 ? "#ffe89e" : "#f8f4e8";
+        ctx.fillText(d.glyph, cx + d.x + jitterX, cy + d.y + jitterY);
+      }
+
+      ctx.restore();
+    }
+
+    function drawGlowingHeartScene(elapsed, heartAge) {
+      const cx = width * 0.5;
+      const cy = height * 0.47;
+      const beat = 1 + Math.sin(elapsed * 3.8) * 0.045;
+      const appear = Math.min(1, heartAge / 0.9);
+
+      ctx.save();
+      ctx.globalAlpha = appear;
+
+      // Cahaya pendar lembut di belakang hati
+      const glowRadius = Math.max(130, Math.min(width, height) * 0.32);
+      const grad = ctx.createRadialGradient(cx, cy, 10, cx, cy, glowRadius);
+      grad.addColorStop(0, "rgba(255, 70, 145, 0.26)");
+      grad.addColorStop(0.55, "rgba(220, 45, 115, 0.1)");
+      grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, glowRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Partikel karakter membentuk hati
+      const charSize = Math.max(11, Math.min(18, Math.min(width, height) * 0.022));
+      ctx.font = `700 ${Math.floor(charSize)}px "Courier New", Courier, monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (let i = 0; i < heartPts.length; i++) {
+        const p = heartPts[i];
+        const twinkle = 0.65 + 0.35 * Math.sin(elapsed * 4.2 + p.phase);
+        const px = cx + p.x * beat;
+        const py = cy + p.y * beat;
+
+        if (p.bright) {
+          ctx.fillStyle = `rgba(255, ${105 + (i % 55)}, ${165 + (i % 65)}, ${twinkle})`;
+          ctx.shadowColor = "rgba(255, 95, 160, 0.85)";
+          ctx.shadowBlur = 8;
+        } else {
+          ctx.fillStyle = `rgba(255, 165, 205, ${twinkle * 0.65})`;
+          ctx.shadowBlur = 0;
+        }
+
+        ctx.fillText(p.glyph, px, py);
+      }
+
+      // Tulisan di tengah hati
+      ctx.shadowColor = "rgba(255, 110, 175, 0.95)";
+      ctx.shadowBlur = 14;
+      const msgSize = Math.max(15, Math.min(30, width * 0.032));
+      ctx.font = `700 ${Math.floor(msgSize)}px "Courier New", Courier, monospace`;
+      ctx.fillStyle = "#fff5f9";
+      ctx.fillText("I Love ♥ You Sayang", cx, cy + 2);
+
+      ctx.restore();
+    }
+
+    function updateAndDrawBursts() {
+      for (let i = bursts.length - 1; i >= 0; i--) {
+        const b = bursts[i];
+        b.x += b.vx;
+        b.y += b.vy;
+        b.vy += 0.04;
+        b.life -= 0.022;
+
+        if (b.life <= 0) {
+          bursts.splice(i, 1);
+          continue;
+        }
+
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, b.life);
+        ctx.font = '700 15px "Courier New", Courier, monospace';
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = b.color;
+        ctx.fillText(b.glyph, b.x, b.y);
+        ctx.restore();
+      }
+    }
+
+    function render(now) {
+      const elapsed = (now - startTime) * 0.001;
+      drawMatrixBackground(elapsed);
+
+      const activeSlot = timeline.find((slot) => elapsed >= slot.start && elapsed < slot.end);
+      if (activeSlot) {
+        const progress = (elapsed - activeSlot.start) / (activeSlot.end - activeSlot.start);
+        drawDotWord(activeSlot.text, activeSlot.isNumber, elapsed, progress);
+      } else if (elapsed >= 11.2) {
+        drawGlowingHeartScene(elapsed, elapsed - 11.2);
+      }
+
+      updateAndDrawBursts();
+      requestAnimationFrame(render);
+    }
+
+    canvas.addEventListener("pointerdown", (e) => {
+      const elapsed = (performance.now() - startTime) * 0.001;
+      // Jika sudah selesai satu putaran penuh (> 18 detik), klik akan mengulang dari awal
+      if (elapsed > 18) {
+        startTime = performance.now();
+      }
+
+      const glyphs = ["♥", "✦", "*", "+"];
+      const colors = ["#ff7ab8", "#ffe680", "#ffffff", "#ff4d94"];
+      for (let i = 0; i < 14; i++) {
+        const angle = (Math.PI * 2 * i) / 14 + Math.random() * 0.3;
+        const speed = 1.2 + Math.random() * 3.2;
+        bursts.push({
+          x: e.clientX,
+          y: e.clientY,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 0.8,
+          life: 1,
+          glyph: glyphs[i % glyphs.length],
+          color: colors[i % colors.length]
+        });
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      resize();
+      rebuildArtCache();
+    });
+
+    resize();
+    rebuildArtCache();
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
